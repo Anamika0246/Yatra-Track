@@ -60,6 +60,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.two,
+    paddingVertical: Spacing.one,
+    paddingHorizontal: Spacing.one,
+    borderRadius: Spacing.three,
   },
   pressedHeading: {
     opacity: 0.7,
@@ -72,9 +75,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   content: {
-    marginTop: Spacing.three,
+    marginTop: Spacing.two,
     borderRadius: Spacing.three,
-    marginLeft: Spacing.four,
-    padding: Spacing.four,
+    padding: Spacing.three,
   },
 });

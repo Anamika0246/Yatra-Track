@@ -11,7 +11,7 @@ import { BottomDrawer } from '@/components/ui/bottom-drawer';
 import { Collapsible } from '@/components/ui/collapsible';
 import { MaxContentWidth, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
-import { apiGet, API_BASE_URL, type ApiBus } from '@/lib/api';
+import { apiGet, API_BASE_URL, type ApiBus, type ApiRoute } from '@/lib/api';
 
 type MapsModule = typeof import('react-native-maps');
 
@@ -20,6 +20,15 @@ type AuthUser = {
   name: string;
   role: 'passenger' | 'driver' | 'admin';
   phone?: string;
+};
+
+type StopRef = {
+  routeId: string;
+  routeName: string;
+  order: number;
+  name: string;
+  lat: number;
+  lng: number;
 };
 
 export default function HomeScreen() {
@@ -32,9 +41,14 @@ export default function HomeScreen() {
   const [mapsReady, setMapsReady] = useState<boolean>(Platform.OS === 'web');
   const [buses, setBuses] = useState<ApiBus[]>([]);
   const [hadBusesFetchError, setHadBusesFetchError] = useState(false);
+  const [routes, setRoutes] = useState<ApiRoute[]>([]);
 
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<'user' | 'driver'>('user');
+  const [authFlow, setAuthFlow] = useState<'login' | 'signup'>('login');
+  const [signupName, setSignupName] = useState('');
   const [loginPhone, setLoginPhone] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -42,7 +56,14 @@ export default function HomeScreen() {
   const [selectedBusId, setSelectedBusId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [drawerExpanded, setDrawerExpanded] = useState(false);
-  const [authPanelOpen, setAuthPanelOpen] = useState(false);
+
+  const [pickupQuery, setPickupQuery] = useState('');
+  const [dropQuery, setDropQuery] = useState('');
+  const [pickup, setPickup] = useState<StopRef | null>(null);
+  const [drop, setDrop] = useState<StopRef | null>(null);
+  const [pickupOpen, setPickupOpen] = useState(false);
+  const [dropOpen, setDropOpen] = useState(false);
+  const [eta, setEta] = useState<{ eta: number | null; distKm?: string; busId?: string; msg?: string } | null>(null);
 
   const activeBusesWithCoords = useMemo(() => {
     return buses.filter((b) => {
@@ -133,6 +154,25 @@ export default function HomeScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    let isMounted = true;
+
+    async function loadRoutes() {
+      try {
+        const data = await apiGet<ApiRoute[]>('/api/routes');
+        if (!isMounted) return;
+        setRoutes(data);
+      } catch {
+        // Keep UI clean.
+      }
+    }
+
+    loadRoutes();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   async function login() {
     try {
       setLoginError(null);
@@ -152,22 +192,55 @@ export default function HomeScreen() {
       setAuthToken(json.token);
       setAuthUser(json.user);
       setLoginPassword('');
+      setAuthOpen(false);
     } catch {
       setLoginError('Login failed');
+    }
+  }
+
+  async function signupPassenger() {
+    try {
+      setLoginError(null);
+      const res = await fetch(`${API_BASE_URL}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: signupName.trim() || 'Passenger',
+          phone: loginPhone.trim(),
+          password: loginPassword,
+          role: 'passenger',
+        }),
+      });
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        setLoginError(text || 'Signup failed');
+        return;
+      }
+
+      const json = (await res.json()) as { token: string; user: AuthUser };
+      setAuthToken(json.token);
+      setAuthUser(json.user);
+      setLoginPassword('');
+      setAuthOpen(false);
+    } catch {
+      setLoginError('Signup failed');
     }
   }
 
   function logout() {
     setAuthToken(null);
     setAuthUser(null);
+    setAuthOpen(false);
     setLoginPhone('');
     setLoginPassword('');
+    setSignupName('');
     setLoginError(null);
   }
 
-  function openAuth() {
-    setDrawerExpanded(true);
-    setAuthPanelOpen(true);
+  function toggleAuthOpen() {
+    setAuthOpen((v) => !v);
+    setLoginError(null);
   }
 
   async function driverShift(action: 'start' | 'end') {
@@ -184,6 +257,133 @@ export default function HomeScreen() {
       setDriverShiftBusy(false);
     }
   }
+
+  const allStops = useMemo((): StopRef[] => {
+    const out: StopRef[] = [];
+    for (const r of routes) {
+      const rid = r._id;
+      const rname = r.routeName;
+      for (const s of r.stops ?? []) {
+        out.push({
+          routeId: rid,
+          routeName: rname,
+          order: s.order,
+          name: s.name,
+          lat: s.lat,
+          lng: s.lng,
+        });
+      }
+    }
+    return out.sort((a, b) => a.routeName.localeCompare(b.routeName) || a.order - b.order);
+  }, [routes]);
+
+  const pickupOptions = useMemo(() => {
+    const q = pickupQuery.trim().toLowerCase();
+    if (!q) return allStops;
+    return allStops.filter((s) => s.name.toLowerCase().includes(q) || s.routeName.toLowerCase().includes(q));
+  }, [allStops, pickupQuery]);
+
+  const dropOptions = useMemo(() => {
+    const base = pickup
+      ? allStops.filter((s) => s.routeId === pickup.routeId && s.order > pickup.order)
+      : allStops;
+    const q = dropQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((s) => s.name.toLowerCase().includes(q) || s.routeName.toLowerCase().includes(q));
+  }, [allStops, dropQuery, pickup]);
+
+  const selectedRouteId = pickup?.routeId ?? null;
+
+  const selectedRoute = useMemo(() => {
+    if (!selectedRouteId) return null;
+    return routes.find((r) => r._id === selectedRouteId) ?? null;
+  }, [routes, selectedRouteId]);
+
+  const routeStopsSorted = useMemo(() => {
+    const stops = selectedRoute?.stops ?? [];
+    return stops.slice().sort((a, b) => a.order - b.order);
+  }, [selectedRoute]);
+
+  const pathCoords = useMemo(() => {
+    if (!pickup) return [] as { latitude: number; longitude: number }[];
+    const endOrder = drop?.order ?? pickup.order;
+    const startOrder = pickup.order;
+    if (!routeStopsSorted.length) {
+      return [{ latitude: pickup.lat, longitude: pickup.lng }];
+    }
+
+    const startIdx = routeStopsSorted.findIndex((s) => s.order === startOrder);
+    const endIdx = routeStopsSorted.findIndex((s) => s.order === endOrder);
+    if (startIdx < 0 || endIdx < 0) {
+      return [{ latitude: pickup.lat, longitude: pickup.lng }];
+    }
+    const slice = routeStopsSorted.slice(startIdx, endIdx + 1);
+    return slice.map((s) => ({ latitude: s.lat, longitude: s.lng }));
+  }, [drop?.order, pickup, routeStopsSorted]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    if (!mapsReady) return;
+    const map = mapRef.current as any;
+    if (!map) return;
+
+    // Auto navigate/zoom to the selected path
+    if (pathCoords.length >= 2 && typeof map.fitToCoordinates === 'function') {
+      try {
+        map.fitToCoordinates(pathCoords, {
+          edgePadding: { top: 90, right: 70, bottom: 260, left: 70 },
+          animated: true,
+        });
+      } catch {
+        // ignore
+      }
+    } else if (pathCoords.length === 1 && typeof map.animateToRegion === 'function') {
+      try {
+        map.animateToRegion(
+          {
+            latitude: pathCoords[0].latitude,
+            longitude: pathCoords[0].longitude,
+            latitudeDelta: 0.05,
+            longitudeDelta: 0.05,
+          },
+          450
+        );
+      } catch {
+        // ignore
+      }
+    }
+  }, [mapsReady, pathCoords]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadEta() {
+      if (!pickup || !drop) {
+        setEta(null);
+        return;
+      }
+
+      try {
+        const qs = new URLSearchParams({
+          userLat: String(pickup.lat),
+          userLng: String(pickup.lng),
+          pickupOrder: String(pickup.order),
+        });
+        const res = await fetch(`${API_BASE_URL}/api/routes/${pickup.routeId}/eta?${qs.toString()}`);
+        const json = (await res.json()) as { eta: number | null; distKm?: string; busId?: string; msg?: string };
+        if (cancelled) return;
+        setEta(json);
+      } catch {
+        if (cancelled) return;
+        setEta({ eta: null, msg: 'ETA unavailable' });
+      }
+    }
+
+    loadEta();
+    return () => {
+      cancelled = true;
+    };
+  }, [pickup, drop]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -244,6 +444,16 @@ export default function HomeScreen() {
     });
   }, [activeBusesWithCoords, query]);
 
+  const busesOnSelectedRoute = useMemo(() => {
+    if (!selectedRouteId) return [] as ApiBus[];
+    return activeBusesWithCoords.filter((b) => b.routeId?._id === selectedRouteId);
+  }, [activeBusesWithCoords, selectedRouteId]);
+
+  const etaBus = useMemo(() => {
+    if (!eta?.busId) return null;
+    return activeBusesWithCoords.find((b) => b._id === eta.busId) ?? null;
+  }, [activeBusesWithCoords, eta?.busId]);
+
   const stopsForSelected = useMemo(() => {
     const stops = selectedBus?.routeId?.stops ?? [];
     return stops.slice().sort((a, b) => a.order - b.order);
@@ -254,12 +464,14 @@ export default function HomeScreen() {
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.canvas}>
           {Platform.OS !== 'web' && (
-            <View style={[styles.topRight, { top: Spacing.three, right: Spacing.three }]}
+            <View
+              style={[styles.topRight, { top: Math.max(insets.top, Spacing.three), right: Spacing.three }]}
               pointerEvents="box-none">
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={authUser ? 'Profile' : 'Login'}
-                onPress={openAuth}
+                onPress={toggleAuthOpen}
+                hitSlop={12}
                 style={({ pressed }) => [
                   styles.topIconBtn,
                   { borderColor: theme.border },
@@ -276,6 +488,212 @@ export default function HomeScreen() {
               </Pressable>
             </View>
           )}
+
+          {Platform.OS !== 'web' && authOpen && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Close account menu"
+              onPress={() => setAuthOpen(false)}
+              style={styles.authBackdrop}
+            />
+          )}
+
+          {Platform.OS !== 'web' && authOpen && (
+            <View
+              style={[
+                styles.authOverlay,
+                { top: Math.max(insets.top, Spacing.three) + 52, right: Spacing.three },
+              ]}>
+              <ThemedView type="backgroundElement" style={[styles.authCard, { borderColor: theme.border }]}>
+                <View style={styles.authTopRow}>
+                  <ThemedText type="smallBold" themeColor="brand">
+                    {authUser ? 'Profile' : 'Account'}
+                  </ThemedText>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => setAuthOpen(false)}
+                    hitSlop={10}
+                    style={({ pressed }) => [styles.iconClose, pressed && styles.pressed]}>
+                    <SymbolView
+                      name={{ ios: 'xmark', android: 'close', web: 'close' }}
+                      size={16}
+                      weight="bold"
+                      tintColor={theme.text}
+                    />
+                  </Pressable>
+                </View>
+
+                {authUser ? (
+                  <View style={styles.authBlock}>
+                    <ThemedText type="smallBold">{authUser.name}</ThemedText>
+                    <ThemedText type="small" themeColor="textSecondary">
+                      {authUser.role}
+                    </ThemedText>
+
+                    {authUser.role === 'driver' && (
+                      <View style={styles.driverActions}>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => driverShift('start')}
+                          disabled={driverShiftBusy}
+                          style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}>
+                          <ThemedText type="smallBold" themeColor="brand">
+                            Start shift
+                          </ThemedText>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => driverShift('end')}
+                          disabled={driverShiftBusy}
+                          style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}>
+                          <ThemedText type="smallBold" themeColor="brand">
+                            End shift
+                          </ThemedText>
+                        </Pressable>
+                      </View>
+                    )}
+
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={logout}
+                      style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}>
+                      <ThemedText type="smallBold" themeColor="brand">
+                        Logout
+                      </ThemedText>
+                    </Pressable>
+                  </View>
+                ) : (
+                  <View style={styles.authBlock}>
+                    {authMode === 'driver' ? (
+                      <View style={{ gap: Spacing.one }}>
+                        <ThemedText type="small" themeColor="textSecondary">
+                          I am a driver. Enter login details below.
+                        </ThemedText>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            setAuthMode('user');
+                            setAuthFlow('login');
+                            setLoginError(null);
+                          }}
+                          style={({ pressed }) => [styles.clearPressable, pressed && styles.pressed]}>
+                          <ThemedText type="smallBold" themeColor="brand">
+                            Back to user login
+                          </ThemedText>
+                        </Pressable>
+                      </View>
+                    ) : (
+                      <View style={{ gap: Spacing.one }}>
+                        <View style={styles.flowRow}>
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={() => {
+                              setAuthFlow('login');
+                              setLoginError(null);
+                            }}
+                            style={({ pressed }) => [
+                              styles.flowBtn,
+                              { borderColor: theme.border },
+                              authFlow === 'login' && { backgroundColor: theme.backgroundSelected },
+                              pressed && styles.pressed,
+                            ]}>
+                            <ThemedText type="small">Login</ThemedText>
+                          </Pressable>
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={() => {
+                              setAuthFlow('signup');
+                              setLoginError(null);
+                            }}
+                            style={({ pressed }) => [
+                              styles.flowBtn,
+                              { borderColor: theme.border },
+                              authFlow === 'signup' && { backgroundColor: theme.backgroundSelected },
+                              pressed && styles.pressed,
+                            ]}>
+                            <ThemedText type="small">Sign up</ThemedText>
+                          </Pressable>
+                        </View>
+
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            setAuthMode('driver');
+                            setAuthFlow('login');
+                            setLoginError(null);
+                          }}
+                          style={({ pressed }) => [styles.iconClose, pressed && styles.pressed]}>
+                          <ThemedText type="small" themeColor="textSecondary">
+                            I am a driver
+                          </ThemedText>
+                        </Pressable>
+                      </View>
+                    )}
+
+                    {authMode === 'user' && authFlow === 'signup' && (
+                      <ThemedView
+                        type="backgroundSelected"
+                        style={[styles.authInputBox, { borderColor: theme.border }]}>
+                        <TextInput
+                          value={signupName}
+                          onChangeText={setSignupName}
+                          placeholder="Name"
+                          placeholderTextColor={theme.textSecondary}
+                          style={[styles.searchInput, { color: theme.text }]}
+                        />
+                      </ThemedView>
+                    )}
+
+                    <ThemedView type="backgroundSelected" style={[styles.authInputBox, { borderColor: theme.border }]}>
+                      <TextInput
+                        value={loginPhone}
+                        onChangeText={setLoginPhone}
+                        placeholder="Phone"
+                        placeholderTextColor={theme.textSecondary}
+                        keyboardType="phone-pad"
+                        style={[styles.searchInput, { color: theme.text }]}
+                      />
+                    </ThemedView>
+                    <ThemedView type="backgroundSelected" style={[styles.authInputBox, { borderColor: theme.border }]}>
+                      <TextInput
+                        value={loginPassword}
+                        onChangeText={setLoginPassword}
+                        placeholder="Password"
+                        placeholderTextColor={theme.textSecondary}
+                        secureTextEntry
+                        style={[styles.searchInput, { color: theme.text }]}
+                      />
+                    </ThemedView>
+
+                    {loginError ? (
+                      <ThemedText type="small" themeColor="textSecondary">
+                        {loginError}
+                      </ThemedText>
+                    ) : null}
+
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        if (authMode === 'user' && authFlow === 'signup') {
+                          signupPassenger();
+                        } else {
+                          login();
+                        }
+                      }}
+                      style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}>
+                      <ThemedText type="smallBold" themeColor="brand">
+                        {authMode === 'driver'
+                          ? 'Driver login'
+                          : authMode === 'user' && authFlow === 'signup'
+                            ? 'Create account'
+                            : 'Login'}
+                      </ThemedText>
+                    </Pressable>
+                  </View>
+                )}
+              </ThemedView>
+            </View>
+          )}
           {Platform.OS === 'web' && (
             <ThemedView style={styles.webFallback}>
               <ThemedText type="subtitle" themeColor="brand">
@@ -290,6 +708,7 @@ export default function HomeScreen() {
           {Platform.OS !== 'web' && mapsReady && mapsRef.current && (() => {
             const MapView = (mapsRef.current as any)!.default ?? (mapsRef.current as any)!.MapView;
             const Marker = (mapsRef.current as any)!.Marker;
+            const Polyline = (mapsRef.current as any)!.Polyline;
             const PROVIDER_GOOGLE = (mapsRef.current as any)!.PROVIDER_GOOGLE;
 
             if (!MapView || !Marker) return null;
@@ -319,6 +738,32 @@ export default function HomeScreen() {
                     pinColor={theme.brand}
                   />
                 ))}
+
+                {pathCoords.length >= 2 && Polyline ? (
+                  <Polyline
+                    coordinates={pathCoords}
+                    strokeColor={theme.brand}
+                    strokeWidth={4}
+                  />
+                ) : null}
+
+                {pickup ? (
+                  <Marker
+                    key="pickup"
+                    coordinate={{ latitude: pickup.lat, longitude: pickup.lng }}
+                    title={`Pickup: ${pickup.name}`}
+                    pinColor={theme.accent}
+                  />
+                ) : null}
+
+                {drop ? (
+                  <Marker
+                    key="drop"
+                    coordinate={{ latitude: drop.lat, longitude: drop.lng }}
+                    title={`Drop: ${drop.name}`}
+                    pinColor={theme.text}
+                  />
+                ) : null}
               </MapView>
             );
           })()}
@@ -358,89 +803,9 @@ export default function HomeScreen() {
                   </ThemedText>
                 )}
 
-                <View style={styles.section}>
-                  <Collapsible
-                    title={authUser ? 'Profile' : 'Login'}
-                    open={authPanelOpen}
-                    onOpenChange={setAuthPanelOpen}>
-                    {authUser ? (
-                      <View style={styles.authBlock}>
-                        <ThemedText type="smallBold">{authUser.name}</ThemedText>
-                        <ThemedText type="small" themeColor="textSecondary">
-                          {authUser.role}
-                        </ThemedText>
-
-                        {authUser.role === 'driver' && (
-                          <View style={styles.driverActions}>
-                            <Pressable
-                              accessibilityRole="button"
-                              onPress={() => driverShift('start')}
-                              disabled={driverShiftBusy}
-                              style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}>
-                              <ThemedText type="smallBold" themeColor="brand">
-                                Start shift
-                              </ThemedText>
-                            </Pressable>
-                            <Pressable
-                              accessibilityRole="button"
-                              onPress={() => driverShift('end')}
-                              disabled={driverShiftBusy}
-                              style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}>
-                              <ThemedText type="smallBold" themeColor="brand">
-                                End shift
-                              </ThemedText>
-                            </Pressable>
-                          </View>
-                        )}
-
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={logout}
-                          style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}>
-                          <ThemedText type="smallBold" themeColor="brand">
-                            Logout
-                          </ThemedText>
-                        </Pressable>
-                      </View>
-                    ) : (
-                      <View style={styles.authBlock}>
-                        <ThemedView type="backgroundSelected" style={[styles.authInputBox, { borderColor: theme.border }]}>
-                          <TextInput
-                            value={loginPhone}
-                            onChangeText={setLoginPhone}
-                            placeholder="Phone"
-                            placeholderTextColor={theme.textSecondary}
-                            keyboardType="phone-pad"
-                            style={[styles.searchInput, { color: theme.text }]}
-                          />
-                        </ThemedView>
-                        <ThemedView type="backgroundSelected" style={[styles.authInputBox, { borderColor: theme.border }]}>
-                          <TextInput
-                            value={loginPassword}
-                            onChangeText={setLoginPassword}
-                            placeholder="Password"
-                            placeholderTextColor={theme.textSecondary}
-                            secureTextEntry
-                            style={[styles.searchInput, { color: theme.text }]}
-                          />
-                        </ThemedView>
-                        {loginError ? (
-                          <ThemedText type="small" themeColor="textSecondary">
-                            {loginError}
-                          </ThemedText>
-                        ) : null}
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={login}
-                          style={({ pressed }) => [styles.actionBtn, pressed && styles.pressed]}>
-                          <ThemedText type="smallBold" themeColor="brand">
-                            Login
-                          </ThemedText>
-                        </Pressable>
-                      </View>
-                    )}
-                  </Collapsible>
-                </View>
+                <ThemedText type="small" themeColor="textSecondary" style={styles.helperText}>
+                  1) Pick up  •  2) Drop  •  3) See buses & ETA
+                </ThemedText>
 
                 <ThemedView type="backgroundSelected" style={[styles.searchBox, { borderColor: theme.border }]}>
                   <TextInput
@@ -452,20 +817,124 @@ export default function HomeScreen() {
                   />
                 </ThemedView>
 
-                {selectedBus ? (
+                <View style={styles.section}>
+                  <Collapsible
+                    title="Pick up"
+                    open={pickupOpen}
+                    onOpenChange={(open) => {
+                      setPickupOpen(open);
+                      if (open) setDropOpen(false);
+                    }}>
+                    <ThemedView
+                      type="backgroundSelected"
+                      style={[styles.authInputBox, { borderColor: theme.border }]}>
+                      <TextInput
+                        value={pickupQuery}
+                        onChangeText={setPickupQuery}
+                        placeholder="Search pickup stop"
+                        placeholderTextColor={theme.textSecondary}
+                        style={[styles.searchInput, { color: theme.text }]}
+                      />
+                    </ThemedView>
+                    <View style={styles.choiceList}>
+                      {pickupOptions.slice(0, 12).map((s) => (
+                        <Pressable
+                          key={`p-${s.routeId}-${s.order}`}
+                          accessibilityRole="button"
+                          onPress={() => {
+                            setPickup(s);
+                            setDrop(null);
+                            setPickupQuery('');
+                            setDropQuery('');
+                            setPickupOpen(false);
+                            setDropOpen(false);
+                            setDrawerExpanded(true);
+                          }}
+                          style={({ pressed }) => [styles.choiceRow, pressed && styles.pressed]}>
+                          <View style={styles.choiceLeft}>
+                            <ThemedText type="smallBold">{s.name}</ThemedText>
+                            <ThemedText type="small" themeColor="textSecondary">
+                              {s.routeName}
+                            </ThemedText>
+                          </View>
+                          <ThemedText type="small" themeColor="brand">
+                            Select
+                          </ThemedText>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </Collapsible>
+                </View>
+
+                <View style={styles.section}>
+                  <Collapsible
+                    title="Drop"
+                    open={dropOpen}
+                    onOpenChange={(open) => {
+                      setDropOpen(open);
+                      if (open) setPickupOpen(false);
+                    }}>
+                    <ThemedView
+                      type="backgroundSelected"
+                      style={[styles.authInputBox, { borderColor: theme.border }]}>
+                      <TextInput
+                        value={dropQuery}
+                        onChangeText={setDropQuery}
+                        placeholder={pickup ? 'Search drop stop' : 'Select pickup first'}
+                        placeholderTextColor={theme.textSecondary}
+                        editable={!!pickup}
+                        style={[styles.searchInput, { color: theme.text }]}
+                      />
+                    </ThemedView>
+                    <View style={styles.choiceList}>
+                      {dropOptions.slice(0, 12).map((s) => (
+                        <Pressable
+                          key={`d-${s.routeId}-${s.order}`}
+                          accessibilityRole="button"
+                          onPress={() => {
+                            if (pickup && s.routeId !== pickup.routeId) return;
+                            setDrop(s);
+                            setDropQuery('');
+                            setDropOpen(false);
+                            setDrawerExpanded(true);
+                          }}
+                          disabled={!!pickup && s.routeId !== pickup.routeId}
+                          style={({ pressed }) => [styles.choiceRow, pressed && styles.pressed]}>
+                          <View style={styles.choiceLeft}>
+                            <ThemedText type="smallBold">{s.name}</ThemedText>
+                            <ThemedText type="small" themeColor="textSecondary">
+                              {s.routeName}
+                            </ThemedText>
+                          </View>
+                          <ThemedText type="small" themeColor="brand">
+                            Select
+                          </ThemedText>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </Collapsible>
+                </View>
+
+                {(pickup || drop) && (
                   <ThemedView type="backgroundSelected" style={[styles.selectedCard, { borderColor: theme.border }]}>
                     <View style={styles.selectedRow}>
                       <View style={styles.selectedMeta}>
-                        <ThemedText type="smallBold">{selectedBus.busNumber}</ThemedText>
-                        {!!selectedBus.routeId?.routeName && (
-                          <ThemedText type="small" themeColor="textSecondary">
-                            {selectedBus.routeId.routeName}
-                          </ThemedText>
-                        )}
+                        <ThemedText type="smallBold">
+                          {pickup ? `Pickup: ${pickup.name}` : 'Pickup: —'}
+                        </ThemedText>
+                        <ThemedText type="small" themeColor="textSecondary">
+                          {drop ? `Drop: ${drop.name}` : 'Drop: —'}
+                        </ThemedText>
                       </View>
                       <Pressable
                         accessibilityRole="button"
-                        onPress={() => setSelectedBusId(null)}
+                        onPress={() => {
+                          setPickup(null);
+                          setDrop(null);
+                          setEta(null);
+                          setPickupOpen(false);
+                          setDropOpen(false);
+                        }}
                         style={({ pressed }) => [styles.clearPressable, pressed && styles.pressed]}>
                         <ThemedText type="smallBold" themeColor="brand">
                           Clear
@@ -473,64 +942,100 @@ export default function HomeScreen() {
                       </Pressable>
                     </View>
 
+                    {!!selectedRouteId && (
+                      <ThemedText type="small" themeColor="textSecondary">
+                        Route: {pickup?.routeName}
+                      </ThemedText>
+                    )}
+
+                    {pickup && drop && (
+                      <View style={{ gap: Spacing.half }}>
+                        <ThemedText type="small" themeColor="textSecondary">
+                          Live buses on this route: {busesOnSelectedRoute.length}
+                        </ThemedText>
+                        {eta ? (
+                          <ThemedText type="small" themeColor="textSecondary">
+                            {eta.eta === null
+                              ? eta.msg || 'No active bus'
+                              : eta.eta === 0
+                                ? `Arriving now${etaBus ? ` • ${etaBus.busNumber}` : ''}`
+                                : `ETA: ${eta.eta} min${etaBus ? ` • ${etaBus.busNumber}` : ''}`}
+                          </ThemedText>
+                        ) : null}
+                      </View>
+                    )}
+                  </ThemedView>
+                )}
+
+                <ThemedView
+                  type="backgroundSelected"
+                  style={[styles.busList, { borderColor: theme.border, borderWidth: 1 }]}>
+                  {filteredBuses.length === 0 ? (
+                    <View style={[styles.busRow, { paddingVertical: Spacing.two }]}>
+                      <ThemedText type="small" themeColor="textSecondary">
+                        No buses
+                      </ThemedText>
+                    </View>
+                  ) : (
+                    filteredBuses.map((bus) => (
+                      <Pressable
+                        key={bus._id}
+                        accessibilityRole="button"
+                        onPress={() => {
+                          setSelectedBusId(bus._id);
+                        }}
+                        style={({ pressed }) => [styles.busRow, pressed && styles.pressed]}>
+                        <View style={styles.busRowLeft}>
+                          <ThemedText type="smallBold">{bus.busNumber}</ThemedText>
+                          <ThemedText type="small" themeColor="textSecondary">
+                            {bus.routeId?.routeName ?? 'No route'}
+                          </ThemedText>
+                        </View>
+                        <ThemedText type="smallBold" themeColor="brand">
+                          View
+                        </ThemedText>
+                      </Pressable>
+                    ))
+                  )}
+                </ThemedView>
+
+                {selectedBus ? (
+                  <ThemedView type="backgroundSelected" style={[styles.selectedCard, { borderColor: theme.border }]}>
+                    <View style={styles.selectedRow}>
+                      <View style={styles.selectedMeta}>
+                        <ThemedText type="smallBold">{selectedBus.busNumber}</ThemedText>
+                        <ThemedText type="small" themeColor="textSecondary">
+                          {selectedBus.routeId?.routeName ?? 'No route'}
+                        </ThemedText>
+                      </View>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => setSelectedBusId(null)}
+                        style={({ pressed }) => [styles.clearPressable, pressed && styles.pressed]}>
+                        <ThemedText type="smallBold" themeColor="brand">
+                          Close
+                        </ThemedText>
+                      </Pressable>
+                    </View>
+
                     {stopsForSelected.length > 0 && (
                       <View style={styles.stopsPreview}>
-                        {stopsForSelected.slice(0, 6).map((s) => (
+                        {stopsForSelected.slice(0, 5).map((s) => (
                           <View key={`${selectedBus._id}-${s.order}`} style={styles.stopRow}>
-                            <ThemedView type="backgroundElement" style={styles.stopIndex}>
-                              <ThemedText type="smallBold" themeColor="brand">
+                            <ThemedView type="accent" style={styles.stopIndex}>
+                              <ThemedText type="smallBold" themeColor="onAccent">
                                 {s.order}
                               </ThemedText>
                             </ThemedView>
                             <ThemedText type="small">{s.name}</ThemedText>
                           </View>
                         ))}
-                        {stopsForSelected.length > 6 && (
-                          <ThemedText type="small" themeColor="textSecondary">
-                            +{stopsForSelected.length - 6} more stops
-                          </ThemedText>
-                        )}
                       </View>
                     )}
                   </ThemedView>
-                ) : (
-                  <View style={styles.busList}>
-                    {filteredBuses.slice(0, 10).map((bus) => (
-                      <Pressable
-                        key={bus._id}
-                        accessibilityRole="button"
-                        onPress={() => {
-                          setSelectedBusId(bus._id);
-                          if (mapRef.current?.animateToRegion) {
-                            mapRef.current.animateToRegion(
-                              {
-                                latitude: bus.currentLocation!.lat,
-                                longitude: bus.currentLocation!.lng,
-                                latitudeDelta: 0.02,
-                                longitudeDelta: 0.02,
-                              },
-                              250
-                            );
-                          }
-                        }}
-                        style={({ pressed }) => [styles.busRow, pressed && styles.pressed]}>
-                        <View style={styles.busRowLeft}>
-                          <ThemedText type="smallBold">{bus.busNumber}</ThemedText>
-                          {!!bus.routeId?.routeName && (
-                            <ThemedText type="small" themeColor="textSecondary">
-                              {bus.routeId.routeName}
-                            </ThemedText>
-                          )}
-                        </View>
-                        <ThemedText type="small" themeColor="brand">
-                          View
-                        </ThemedText>
-                      </Pressable>
-                    ))}
-                  </View>
-                )}
+                ) : null}
 
-                <View style={{ height: Math.max(insets.bottom, Spacing.three) }} />
+                <View style={{ height: Spacing.five }} />
               </ThemedView>
             </BottomDrawer>
           )}
@@ -557,6 +1062,32 @@ const styles = StyleSheet.create({
   topRight: {
     position: 'absolute',
     zIndex: 50,
+  },
+  authOverlay: {
+    position: 'absolute',
+    zIndex: 60,
+    width: 300,
+    maxWidth: '92%',
+  },
+  authBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 55,
+  },
+  authCard: {
+    borderWidth: 1,
+    borderRadius: Spacing.four,
+    padding: Spacing.four,
+    gap: Spacing.three,
+  },
+  authTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  iconClose: {
+    paddingHorizontal: Spacing.two,
+    paddingVertical: Spacing.two,
+    borderRadius: 999,
   },
   topIconBtn: {
     borderRadius: 999,
@@ -605,6 +1136,30 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.three,
     paddingVertical: Spacing.two,
   },
+  modeRow: {
+    flexDirection: 'row',
+    gap: Spacing.two,
+  },
+  modeBtn: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingVertical: Spacing.two,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flowRow: {
+    flexDirection: 'row',
+    gap: Spacing.two,
+  },
+  flowBtn: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingVertical: Spacing.one,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   driverActions: {
     flexDirection: 'row',
     gap: Spacing.two,
@@ -615,6 +1170,24 @@ const styles = StyleSheet.create({
     paddingVertical: Spacing.two,
     borderRadius: 999,
     alignSelf: 'flex-start',
+  },
+  choiceList: {
+    marginTop: Spacing.two,
+    gap: Spacing.one,
+  },
+  choiceRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: Spacing.two,
+    paddingHorizontal: Spacing.three,
+    gap: Spacing.two,
+    borderRadius: Spacing.three,
+  },
+  choiceLeft: {
+    flex: 1,
+    gap: Spacing.half,
+    paddingRight: Spacing.two,
   },
   countPill: {
     paddingHorizontal: Spacing.two,
