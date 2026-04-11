@@ -1,0 +1,63 @@
+{
+  "expo": {
+    "name": "Yatra Track",
+    "slug": "yatra-track-frontend",
+    "owner": "anamikaaaa25-2",
+    "version": "1.0.0",
+    "orientation": "portrait",
+
+    "icon": "./assets/images/splash-logo.png",
+
+    "scheme": "frontend",
+    "userInterfaceStyle": "automatic",
+
+    "ios": {
+      "supportsTablet": true,
+      "icon": "./assets/images/splash-logo.png"
+    },
+
+    "android": {
+      "package": "com.anamika.yatratrack",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/splash-logo.png",
+        "backgroundColor": "#FFFFFF"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+
+    "splash": {
+      "image": "./assets/images/app-logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FFFFFF"
+    },
+
+    "web": {
+      "output": "static",
+      "favicon": "./assets/images/splash-logo.png"
+    },
+
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#FFFFFF",
+          "image": "./assets/images/app-logo.png",
+          "imageWidth": 200
+        }
+      ]
+    ],
+
+    "experiments": {
+      "typedRoutes": true,
+      "reactCompiler": true
+    },
+
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "960f4322-8d63-4c9a-bdb6-90732f2adeea"
+      }
+    }
+  }
+}
