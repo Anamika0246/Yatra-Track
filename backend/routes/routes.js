@@ -3,7 +3,7 @@ const Route = require('../models/Route');
 const Bus = require('../models/Bus');
 
 router.get('/', async (req, res) => {
-  const routes = await Route.find();
+  const routes = await Route.find({ isSeed: { $ne: true } });
   res.json(routes);
 });
 
@@ -39,7 +39,7 @@ router.get('/:id/eta', async (req, res) => {
     return res.status(400).json({ eta: null, msg: 'Invalid userLat/userLng' });
   }
 
-  const bus = await Bus.findOne({ routeId: req.params.id, isActive: true });
+  const bus = await Bus.findOne({ routeId: req.params.id, isActive: true, isSeed: { $ne: true } });
   if (!bus) return res.json({ eta: null, msg: 'No active bus on this route' });
   if (!bus.currentLocation || !Number.isFinite(bus.currentLocation.lat) || !Number.isFinite(bus.currentLocation.lng)) {
     return res.json({ eta: null, msg: 'Bus location unavailable' });
@@ -50,7 +50,7 @@ router.get('/:id/eta', async (req, res) => {
 
   // Optional: along-route distance to a pickup stop order
   if (pickupOrder !== null && Number.isFinite(pickupOrder)) {
-    const route = await Route.findById(req.params.id);
+    const route = await Route.findOne({ _id: req.params.id, isSeed: { $ne: true } });
     const stops = (route?.stops || []).slice().sort((a, b) => a.order - b.order);
     const pickupIdx = stops.findIndex((s) => s.order === pickupOrder);
 

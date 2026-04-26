@@ -10,6 +10,7 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { Spacing } from '@/constants/theme';
+import { useTheme } from '@/hooks/use-theme';
 
 type BottomDrawerProps = PropsWithChildren<{
   collapsedHeight?: number;
@@ -25,6 +26,7 @@ export function BottomDrawer({
   expanded,
   onExpandedChange,
 }: BottomDrawerProps) {
+  const theme = useTheme();
   const screenHeight = Dimensions.get('window').height;
   const maxHeight = expandedHeight ?? Math.round(screenHeight * 0.68);
 
@@ -86,12 +88,22 @@ export function BottomDrawer({
 
   return (
     <View style={[styles.wrapper, { height: maxHeight }]} pointerEvents="box-none">
-      <GestureDetector gesture={pan}>
-        <Animated.View style={[styles.sheet, animatedStyle]}>
-          <View style={styles.handle} />
-          {children}
-        </Animated.View>
-      </GestureDetector>
+      <Animated.View
+        style={[
+          styles.sheet,
+          {
+            borderColor: theme.border,
+            backgroundColor: theme.backgroundElement,
+          },
+          animatedStyle,
+        ]}>
+        <GestureDetector gesture={pan}>
+          <View style={styles.handleHitSlop}>
+            <View style={[styles.handle, { backgroundColor: theme.border }]} />
+          </View>
+        </GestureDetector>
+        <View style={styles.content}>{children}</View>
+      </Animated.View>
     </View>
   );
 }
@@ -106,9 +118,10 @@ const styles = StyleSheet.create({
   },
   sheet: {
     flex: 1,
-    marginHorizontal: Spacing.four,
-    borderTopLeftRadius: Spacing.four,
-    borderTopRightRadius: Spacing.four,
+    marginHorizontal: Spacing.three,
+    borderTopLeftRadius: Spacing.five,
+    borderTopRightRadius: Spacing.five,
+    borderWidth: 1,
     overflow: 'hidden',
   },
   handle: {
@@ -118,7 +131,11 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     marginTop: Spacing.two,
     marginBottom: Spacing.two,
-    backgroundColor: '#000000',
-    opacity: 0.5,
+  },
+  handleHitSlop: {
+    paddingVertical: Spacing.one,
+  },
+  content: {
+    flex: 1,
   },
 });

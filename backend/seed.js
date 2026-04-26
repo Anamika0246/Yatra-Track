@@ -22,6 +22,8 @@ const seed = async () => {
 
   // Routes
   const route1 = await Route.create({
+    isSeed: true,
+    city: 'Lucknow',
     routeName: 'Route 1 - City Center to Railway Station',
     stops: [
       { name: 'City Center', lat: 26.8467, lng: 80.9462, order: 1 },
@@ -34,6 +36,8 @@ const seed = async () => {
   });
 
   const route2 = await Route.create({
+    isSeed: true,
+    city: 'Lucknow',
     routeName: 'Route 2 - Bus Stand to University',
     stops: [
       { name: 'Bus Stand',   lat: 26.8350, lng: 80.9200, order: 1 },
@@ -68,16 +72,20 @@ const seed = async () => {
 
   // Drivers
   const driver1 = await Driver.create({
+    isSeed: true,
     name: 'Ramesh Kumar',
     phone: '9876543210',
     licenseNumber: 'UP-1234567',
+    passwordHash: driverPass,
     isVerified: true
   });
 
   const driver2 = await Driver.create({
+    isSeed: true,
     name: 'Suresh Singh',
     phone: '9876543211',
     licenseNumber: 'UP-7654321',
+    passwordHash: driverPass,
     isVerified: true
   });
 
@@ -85,7 +93,9 @@ const seed = async () => {
 
   // Buses with starting GPS positions
   const bus1 = await Bus.create({
+    isSeed: true,
     busNumber: 'UP32-1001',
+    city: 'Lucknow',
     routeId: route1._id,
     driverId: driver1._id,
     currentLocation: { lat: 26.8467, lng: 80.9462 },
@@ -93,7 +103,9 @@ const seed = async () => {
   });
 
   const bus2 = await Bus.create({
+    isSeed: true,
     busNumber: 'UP32-1002',
+    city: 'Lucknow',
     routeId: route2._id,
     driverId: driver2._id,
     currentLocation: { lat: 26.8350, lng: 80.9200 },

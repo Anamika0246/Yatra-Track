@@ -6,6 +6,8 @@ const auth = require('../middleware/auth');
 // Get driver profile + assigned bus
 router.get('/me', auth, async (req, res) => {
   try {
+    if (req.user?.role !== 'driver') return res.status(403).json({ msg: 'Forbidden' });
+    if (!req.user?.phone) return res.status(400).json({ msg: 'Invalid token' });
     const driver = await Driver.findOne({ phone: req.user.phone }).populate('assignedBus');
     if (!driver) return res.status(404).json({ msg: 'Driver not found' });
     res.json(driver);
@@ -14,9 +16,27 @@ router.get('/me', auth, async (req, res) => {
   }
 });
 
+// List buses a driver can select (unassigned or already assigned to them)
+router.get('/buses', auth, async (req, res) => {
+  try {
+    if (req.user?.role !== 'driver') return res.status(403).json({ msg: 'Forbidden' });
+    const driverId = req.user?.driverId;
+    if (!driverId) return res.status(400).json({ msg: 'Invalid token' });
+
+    const buses = await Bus.find({ $or: [{ driverId: null }, { driverId }] })
+      .populate('routeId', 'routeName city')
+      .sort({ busNumber: 1 });
+    res.json(buses);
+  } catch (err) {
+    res.status(500).json({ msg: err.message });
+  }
+});
+
 // Start shift — mark bus active
 router.patch('/shift/start', auth, async (req, res) => {
   try {
+    if (req.user?.role !== 'driver') return res.status(403).json({ msg: 'Forbidden' });
+    if (!req.user?.phone) return res.status(400).json({ msg: 'Invalid token' });
     const driver = await Driver.findOne({ phone: req.user.phone });
     if (!driver?.assignedBus) return res.status(400).json({ msg: 'No bus assigned' });
 
@@ -31,9 +51,43 @@ router.patch('/shift/start', auth, async (req, res) => {
   }
 });
 
+// Driver selects a bus (sets assignment). Bus must be unassigned or already assigned to this driver.
+router.patch('/select-bus', auth, async (req, res) => {
+  try {
+    if (req.user?.role !== 'driver') return res.status(403).json({ msg: 'Forbidden' });
+    if (!req.user?.phone) return res.status(400).json({ msg: 'Invalid token' });
+
+    const busId = String(req.body?.busId || '').trim();
+    if (!busId) return res.status(400).json({ msg: 'busId is required' });
+
+    const driver = await Driver.findOne({ phone: req.user.phone });
+    if (!driver) return res.status(404).json({ msg: 'Driver not found' });
+
+    const bus = await Bus.findById(busId);
+    if (!bus) return res.status(404).json({ msg: 'Bus not found' });
+
+    if (bus.driverId && String(bus.driverId) !== String(driver._id)) {
+      return res.status(409).json({ msg: 'Bus is already assigned to another driver' });
+    }
+
+    driver.assignedBus = bus._id;
+    await driver.save();
+
+    bus.driverId = driver._id;
+    await bus.save();
+
+    const updated = await Driver.findById(driver._id).populate('assignedBus', 'busNumber routeId city');
+    res.json({ msg: 'Bus selected', driver: updated });
+  } catch (err) {
+    res.status(500).json({ msg: err.message });
+  }
+});
+
 // End shift — mark bus inactive, clear location
 router.patch('/shift/end', auth, async (req, res) => {
   try {
+    if (req.user?.role !== 'driver') return res.status(403).json({ msg: 'Forbidden' });
+    if (!req.user?.phone) return res.status(400).json({ msg: 'Invalid token' });
     const driver = await Driver.findOne({ phone: req.user.phone });
     if (!driver?.assignedBus) return res.status(400).json({ msg: 'No bus assigned' });
 
